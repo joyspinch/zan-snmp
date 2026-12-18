@@ -1,0 +1,7 @@
+{
+  "snmp_core": {
+    "arc": true,
+    "out": "tests/conformance/snmp_core.out",
+    "src": "tests/conformance/snmp_core.zan"
+  }
+}
