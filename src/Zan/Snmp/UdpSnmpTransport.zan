@@ -6,7 +6,9 @@ namespace Zan.Snmp;
 
 // 跨平台原生 UDP SNMP 传输（静态 FFI 符号缓存 + 持久化复用 UDP Socket + Windows WinSock2）。
 public class UdpSnmpTransport : ISnmpTransport, IDisposable {
-#if MACOS || LINUX
+    public const int MaxPacketBytes = 65507;
+
+#if MACOS || IOS || LINUX
     private static bool sLoaded = false;
     private static nint sFnSocket = (nint)0;
     private static nint sFnSendTo = (nint)0;
@@ -34,6 +36,12 @@ public class UdpSnmpTransport : ISnmpTransport, IDisposable {
     public string TransportName() {
 #if MACOS
         return "macOS.UDP.SNMP";
+#elif IOS
+        return "iOS.UDP.SNMP";
+#elif ANDROID
+        return "Android.UDP.SNMP";
+#elif OHOS
+        return "OHOS.UDP.SNMP";
 #elif LINUX
         return "Linux.UDP.SNMP";
 #elif WINDOWS
@@ -44,11 +52,11 @@ public class UdpSnmpTransport : ISnmpTransport, IDisposable {
     }
 
     public byte[] Exchange(string host, int port, byte[] requestPacket, int timeoutMs) {
-        if (this._disposed || host == null || host.Length == 0 || port <= 0 || requestPacket == null || requestPacket.Length == 0) {
+        if (this._disposed || host == null || host.Length == 0 || port <= 0 || port > 65535 || requestPacket == null || requestPacket.Length == 0 || requestPacket.Length > UdpSnmpTransport.MaxPacketBytes) {
             return new byte[0];
         }
         int waitMs = timeoutMs > 0 ? timeoutMs : 2000;
-#if MACOS || LINUX
+#if MACOS || IOS || LINUX
         if (!UdpSnmpTransport.EnsureSymbols()) { return new byte[0]; }
         if (this._fd < 0) {
             int fd = NativeMemory.InvokeWithCC<int>("c", UdpSnmpTransport.sFnSocket, 2, 2, 17);
@@ -58,7 +66,7 @@ public class UdpSnmpTransport : ISnmpTransport, IDisposable {
 
         nint sa = NativeMemory.Alloc(16);
         NativeMemory.Fill(sa, 0, 16);
-#if MACOS
+#if MACOS || IOS
         Marshal.WriteByte(sa, (byte)16);
         Marshal.WriteByte(sa + 1, (byte)2);
 #else
@@ -140,7 +148,7 @@ public class UdpSnmpTransport : ISnmpTransport, IDisposable {
 
     public void Close() {
         if (this._fd < 0) { return; }
-#if MACOS || LINUX
+#if MACOS || IOS || LINUX
         if (UdpSnmpTransport.sFnClose != (nint)0) {
             NativeMemory.InvokeWithCC<int>("c", UdpSnmpTransport.sFnClose, this._fd);
         }
@@ -158,14 +166,16 @@ public class UdpSnmpTransport : ISnmpTransport, IDisposable {
         this.Close();
     }
 
-#if MACOS || LINUX
+#if MACOS || IOS || LINUX
     private static bool EnsureSymbols() {
         if (UdpSnmpTransport.sLoaded) {
             return UdpSnmpTransport.sFnSocket != (nint)0 && UdpSnmpTransport.sFnSendTo != (nint)0 && UdpSnmpTransport.sFnRecvFrom != (nint)0 && UdpSnmpTransport.sFnClose != (nint)0;
         }
         UdpSnmpTransport.sLoaded = true;
-#if MACOS
+#if MACOS || IOS
         nint libc = Interop.Load("/usr/lib/libSystem.B.dylib");
+#elif ANDROID || OHOS
+        nint libc = Interop.Load("libc.so");
 #else
         nint libc = Interop.Load("libc.so.6");
 #endif
@@ -201,7 +211,7 @@ public class UdpSnmpTransport : ISnmpTransport, IDisposable {
     }
 #endif
 
-#if MACOS || LINUX || WINDOWS
+#if MACOS || IOS || LINUX || WINDOWS
     private static void WriteIpv4(nint dst, string ip) {
         List<string> parts = ip.Split(".");
         for (int i = 0; i < 4; i = i + 1) {
