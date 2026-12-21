@@ -1,7 +1,127 @@
 using System;
 using System.Collections.Generic;
 using Zan.Snmp;
-using Zan.Snmp.Testing;
+
+// 测试内聚的内存 MIB 模拟应答器，用于完整 ASN.1 BER 往返编解码回归测试。
+internal class LocalSnmpMibResponder {
+    public string ReadCommunity;
+    public string WriteCommunity;
+    private List<SnmpOid> _oids = new List<SnmpOid>();
+    private List<SnmpValue> _values = new List<SnmpValue>();
+    public int RequestCount = 0;
+    public bool IsClosed = false;
+
+    public LocalSnmpMibResponder(string readCommunity, string writeCommunity) {
+        this.ReadCommunity = readCommunity != null ? readCommunity : "public";
+        this.WriteCommunity = writeCommunity != null ? writeCommunity : "private";
+    }
+
+    public void Close() {
+        this.IsClosed = true;
+    }
+
+    public void SetMibEntry(string dottedOid, SnmpValue value) {
+        SnmpOid oid = SnmpOid.Parse(dottedOid);
+        for (int i = 0; i < this._oids.Count; i = i + 1) {
+            if (this._oids[i].CompareTo(oid) == 0) {
+                this._values[i] = value;
+                return;
+            }
+        }
+        this._oids.Add(oid);
+        this._values.Add(value);
+    }
+
+    public byte[] Exchange(byte[] requestPacket) {
+        if (this.IsClosed) { return new byte[0]; }
+        this.RequestCount = this.RequestCount + 1;
+        SnmpPacket req = SnmpPacket.Decode(requestPacket);
+        if (req == null) { return new byte[0]; }
+
+        SnmpPacket resp = new SnmpPacket(req.Version, req.Community, SnmpPduType.GetResponse, req.RequestId);
+
+        if (req.PduType == SnmpPduType.SetRequest) {
+            if (req.Community != this.WriteCommunity) {
+                resp.ErrorStatus = 4;
+                resp.ErrorIndex = 1;
+                return resp.Encode();
+            }
+            for (int i = 0; i < req.VarBinds.Count; i = i + 1) {
+                SnmpVarBind vb = req.VarBinds[i];
+                this.SetMibEntry(vb.Oid.ToDottedString(), vb.Value);
+                resp.VarBinds.Add(new SnmpVarBind(vb.Oid, vb.Value));
+            }
+            return resp.Encode();
+        }
+
+        if (req.Community != this.ReadCommunity && req.Community != this.WriteCommunity) {
+            resp.ErrorStatus = 5;
+            return resp.Encode();
+        }
+
+        if (req.PduType == SnmpPduType.GetRequest) {
+            for (int i = 0; i < req.VarBinds.Count; i = i + 1) {
+                SnmpOid target = req.VarBinds[i].Oid;
+                SnmpValue found = this.FindExact(target);
+                resp.VarBinds.Add(new SnmpVarBind(target, found != null ? found : SnmpValue.NoSuchObject()));
+            }
+            return resp.Encode();
+        }
+
+        if (req.PduType == SnmpPduType.GetNextRequest) {
+            for (int i = 0; i < req.VarBinds.Count; i = i + 1) {
+                int bestIdx = this.FindNextIndex(req.VarBinds[i].Oid);
+                if (bestIdx >= 0) {
+                    resp.VarBinds.Add(new SnmpVarBind(this._oids[bestIdx], this._values[bestIdx]));
+                } else {
+                    resp.VarBinds.Add(new SnmpVarBind(req.VarBinds[i].Oid, SnmpValue.EndOfMibView()));
+                }
+            }
+            return resp.Encode();
+        }
+
+        if (req.PduType == SnmpPduType.GetBulkRequest) {
+            int maxReps = req.ErrorIndex > 0 ? req.ErrorIndex : 1;
+            for (int i = 0; i < req.VarBinds.Count; i = i + 1) {
+                SnmpOid cursor = req.VarBinds[i].Oid;
+                for (int r = 0; r < maxReps; r = r + 1) {
+                    int bestIdx = this.FindNextIndex(cursor);
+                    if (bestIdx >= 0) {
+                        resp.VarBinds.Add(new SnmpVarBind(this._oids[bestIdx], this._values[bestIdx]));
+                        cursor = this._oids[bestIdx];
+                    } else {
+                        resp.VarBinds.Add(new SnmpVarBind(cursor, SnmpValue.EndOfMibView()));
+                        break;
+                    }
+                }
+            }
+            return resp.Encode();
+        }
+
+        return resp.Encode();
+    }
+
+    private int FindNextIndex(SnmpOid target) {
+        int bestIdx = -1;
+        for (int j = 0; j < this._oids.Count; j = j + 1) {
+            if (this._oids[j].CompareTo(target) > 0) {
+                if (bestIdx < 0 || this._oids[j].CompareTo(this._oids[bestIdx]) < 0) {
+                    bestIdx = j;
+                }
+            }
+        }
+        return bestIdx;
+    }
+
+    private SnmpValue FindExact(SnmpOid target) {
+        for (int i = 0; i < this._oids.Count; i = i + 1) {
+            if (this._oids[i].CompareTo(target) == 0) {
+                return this._values[i];
+            }
+        }
+        return null;
+    }
+}
 
 public class Program {
     public static int Main() {
@@ -11,8 +131,8 @@ public class Program {
         SnmpOid oidDecoded = SnmpOid.DecodeValueBytes(oidBytes, 0, oidBytes.Length);
         Console.WriteLine("oid=" + oidDecoded.ToDottedString() + ",len=" + oidBytes.Length.ToString());
 
-        // 2. MockSnmpAgent + SnmpClient GET / GETNEXT / GETBULK / WALK / SET / IpAddress / Counter64
-        MockSnmpAgent agent = new MockSnmpAgent("public", "private");
+        // 2. LocalSnmpMibResponder + SnmpClient GET / GETNEXT / GETBULK / WALK / SET / IpAddress / Counter64
+        LocalSnmpMibResponder agent = new LocalSnmpMibResponder("public", "private");
         agent.SetMibEntry("1.3.6.1.2.1.1.1.0", SnmpValue.OctetString("ZanRouter OS 1.0"));
         agent.SetMibEntry("1.3.6.1.2.1.1.2.0", SnmpValue.Oid(SnmpOid.Parse("1.3.6.1.4.1.8072.3.2.10")));
         agent.SetMibEntry("1.3.6.1.2.1.1.3.0", SnmpValue.TimeTicks(123456L));
@@ -22,7 +142,7 @@ public class Program {
         agent.SetMibEntry("1.3.6.1.2.1.4.20.1.1.1", SnmpValue.IpAddress("10.20.30.40"));
         agent.SetMibEntry("1.3.6.1.2.1.31.1.1.1.6.1", SnmpValue.Counter64(5000000000L));
 
-        SnmpClient ro = new SnmpClient("127.0.0.1", 161, "public", SnmpVersion.V2c, agent);
+        SnmpClient ro = new SnmpClient("127.0.0.1", 161, "public", SnmpVersion.V2c, (byte[] pkt) => agent.Exchange(pkt), () => agent.Close());
         Console.WriteLine("transport=" + ro.TransportName());
 
         SnmpVarBind desc = ro.Get("1.3.6.1.2.1.1.1.0");
@@ -41,7 +161,7 @@ public class Program {
 
         // Read-only SET denied & Read-write SET allowed
         SnmpVarBind deniedSet = ro.Set("1.3.6.1.2.1.1.5.0", SnmpValue.OctetString("hacked"));
-        SnmpClient rw = new SnmpClient("127.0.0.1", 161, "private", SnmpVersion.V2c, agent);
+        SnmpClient rw = new SnmpClient("127.0.0.1", 161, "private", SnmpVersion.V2c, (byte[] pkt) => agent.Exchange(pkt));
         SnmpVarBind updated = rw.Set("1.3.6.1.2.1.1.5.0", SnmpValue.OctetString("core-sw-02"));
         Console.WriteLine("set=" + (deniedSet == null).ToString() + "|" + (updated != null ? updated.Value.DisplayString() : "null"));
         rw.Dispose();
@@ -59,7 +179,7 @@ public class Program {
         ro.Dispose();
         Console.WriteLine("disposed=" + agent.IsClosed.ToString());
 
-        UdpSnmpTransport udp = new UdpSnmpTransport();
+        SnmpClient udp = new SnmpClient("127.0.0.1", 161, "public", SnmpVersion.V2c);
         Console.WriteLine("udp_has_name=" + (udp.TransportName().Length > 0).ToString());
         udp.Dispose();
         return 0;

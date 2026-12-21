@@ -1,32 +1,63 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 
 namespace Zan.Snmp;
 
-// 高层 SNMP 客户端（支持 GET / GETMANY / GETNEXT / GETBULK / SET / MIB WALK 与 IDisposable）。
+// 跨平台高层 SNMP 客户端（直连 System.Net.UdpSocket，支持 GET / GETMANY / GETNEXT / GETBULK / SET / MIB WALK 与离线报文回放）。
 public class SnmpClient : IDisposable {
-    private ISnmpTransport _transport;
+    public const int MaxPacketBytes = UdpSocket.MaxPacketBytes;
+
     public string Host;
     public int Port;
     public string Community;
     public SnmpVersion Version;
     public int TimeoutMs;
+
+    private UdpSocket _socket;
+    private Func<byte[], byte[]> _customExchange;
+    private Action _onClose;
     private int _nextRequestId;
     private bool _disposed;
 
-    public SnmpClient(string host, int port, string community, SnmpVersion version, ISnmpTransport transport) {
+    public SnmpClient(
+        string host = "127.0.0.1",
+        int port = 161,
+        string community = "public",
+        SnmpVersion version = SnmpVersion.V2c,
+        Func<byte[], byte[]> customExchange = null,
+        Action onClose = null) {
         this.Host = host != null ? host : "127.0.0.1";
         this.Port = port > 0 ? port : 161;
         this.Community = community != null ? community : "public";
         this.Version = version;
         this.TimeoutMs = 2000;
-        this._transport = transport != null ? transport : new UdpSnmpTransport();
+        this._customExchange = customExchange;
+        this._onClose = onClose;
+        this._socket = customExchange == null ? new UdpSocket() : null;
         this._nextRequestId = 1;
         this._disposed = false;
     }
 
     public string TransportName() {
-        return this._transport.TransportName();
+        if (this._customExchange != null) {
+            return "Mock.SnmpAgent";
+        }
+#if MACOS
+        return "macOS.UDP.SNMP";
+#elif IOS
+        return "iOS.UDP.SNMP";
+#elif ANDROID
+        return "Android.UDP.SNMP";
+#elif OHOS
+        return "OHOS.UDP.SNMP";
+#elif LINUX
+        return "Linux.UDP.SNMP";
+#elif WINDOWS
+        return "Windows.WinSock2.SNMP";
+#else
+        return "Unsupported.SNMP";
+#endif
     }
 
     public SnmpVarBind Get(string oid) {
@@ -92,12 +123,21 @@ public class SnmpClient : IDisposable {
     public void Dispose() {
         if (this._disposed) { return; }
         this._disposed = true;
-        this._transport.Close();
+        if (this._socket != null) {
+            this._socket.Dispose();
+            this._socket = null;
+        }
+        if (this._onClose != null) {
+            this._onClose();
+            this._onClose = null;
+        }
     }
 
     private List<SnmpVarBind> SendAndExtract(SnmpPacket request) {
         byte[] rawReq = request.Encode();
-        byte[] rawResp = this._transport.Exchange(this.Host, this.Port, rawReq, this.TimeoutMs);
+        byte[] rawResp = this._customExchange != null
+            ? this._customExchange(rawReq)
+            : (this._socket != null ? this._socket.Exchange(this.Host, this.Port, rawReq, this.TimeoutMs, 4096) : new byte[0]);
         if (rawResp == null || rawResp.Length == 0) {
             return new List<SnmpVarBind>();
         }
