@@ -59,14 +59,14 @@ public class SnmpPacket {
         if (data[pos] != (byte)0x30) { return null; }
         pos = pos + 1;
         int msgLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (msgLen < 0 || pos + msgLen > data.Length) { return null; }
+        if (msgLen < 0 || pos > data.Length || msgLen > data.Length - pos) { return null; }
         int msgEnd = pos + msgLen;
 
         // Version
         if (pos >= msgEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
         int verLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (verLen <= 0 || verLen > 8 || pos + verLen > msgEnd) { return null; }
+        if (verLen <= 0 || verLen > 8 || pos > msgEnd || verLen > msgEnd - pos) { return null; }
         long verVal = SnmpPacket.DecodeSignedInt(data, pos, verLen);
         pos = pos + verLen;
         SnmpVersion version = verVal == 0L ? SnmpVersion.V1 : SnmpVersion.V2c;
@@ -75,17 +75,17 @@ public class SnmpPacket {
         if (pos >= msgEnd || data[pos] != (byte)4) { return null; }
         pos = pos + 1;
         int commLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (commLen < 0 || pos + commLen > msgEnd) { return null; }
+        if (commLen < 0 || pos > msgEnd || commLen > msgEnd - pos) { return null; }
         byte[] commBytes = SnmpPacket.Slice(data, pos, commLen);
         string community = Encoding.UTF8.GetString(commBytes);
         pos = pos + commLen;
 
         // PDU
         if (pos >= msgEnd) { return null; }
-        int pduTag = (int)data[pos];
+        int pduTag = (int)data[pos] & 255;
         pos = pos + 1;
         int pduLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (pduLen < 0 || pos + pduLen > msgEnd) { return null; }
+        if (pduLen < 0 || pos > msgEnd || pduLen > msgEnd - pos) { return null; }
         int pduEnd = pos + pduLen;
 
         SnmpPduType pduType = SnmpPacket.TagToPduType(pduTag);
@@ -94,7 +94,7 @@ public class SnmpPacket {
         if (pos >= pduEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
         int reqIdLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (reqIdLen <= 0 || reqIdLen > 8 || pos + reqIdLen > pduEnd) { return null; }
+        if (reqIdLen <= 0 || reqIdLen > 8 || pos > pduEnd || reqIdLen > pduEnd - pos) { return null; }
         int reqId = (int)SnmpPacket.DecodeSignedInt(data, pos, reqIdLen);
         pos = pos + reqIdLen;
 
@@ -102,7 +102,7 @@ public class SnmpPacket {
         if (pos >= pduEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
         int errLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (errLen <= 0 || errLen > 8 || pos + errLen > pduEnd) { return null; }
+        if (errLen <= 0 || errLen > 8 || pos > pduEnd || errLen > pduEnd - pos) { return null; }
         int errStatus = (int)SnmpPacket.DecodeSignedInt(data, pos, errLen);
         pos = pos + errLen;
 
@@ -110,7 +110,7 @@ public class SnmpPacket {
         if (pos >= pduEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
         int errIdxLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (errIdxLen <= 0 || errIdxLen > 8 || pos + errIdxLen > pduEnd) { return null; }
+        if (errIdxLen <= 0 || errIdxLen > 8 || pos > pduEnd || errIdxLen > pduEnd - pos) { return null; }
         int errIndex = (int)SnmpPacket.DecodeSignedInt(data, pos, errIdxLen);
         pos = pos + errIdxLen;
 
@@ -122,7 +122,7 @@ public class SnmpPacket {
         if (pos >= pduEnd || data[pos] != (byte)0x30) { return null; }
         pos = pos + 1;
         int vblLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (vblLen < 0 || pos + vblLen > pduEnd) { return null; }
+        if (vblLen < 0 || pos > pduEnd || vblLen > pduEnd - pos) { return null; }
         int vblEnd = pos + vblLen;
 
         while (pos < vblEnd) {
@@ -130,21 +130,21 @@ public class SnmpPacket {
             if (data[pos] != (byte)0x30) { return null; }
             pos = pos + 1;
             int vbLen = SnmpPacket.ReadLength(data, pos, out pos);
-            if (vbLen < 0 || pos + vbLen > vblEnd) { return null; }
+            if (vbLen < 0 || pos > vblEnd || vbLen > vblEnd - pos) { return null; }
             int vbEnd = pos + vbLen;
 
             if (pos >= vbEnd || data[pos] != (byte)6) { return null; }
             pos = pos + 1;
             int oidLen = SnmpPacket.ReadLength(data, pos, out pos);
-            if (oidLen < 0 || pos + oidLen > vbEnd) { return null; }
+            if (oidLen < 0 || pos > vbEnd || oidLen > vbEnd - pos) { return null; }
             SnmpOid oid = SnmpOid.DecodeValueBytes(data, pos, oidLen);
             pos = pos + oidLen;
 
             if (pos >= vbEnd) { return null; }
-            int valTag = (int)data[pos];
+            int valTag = (int)data[pos] & 255;
             pos = pos + 1;
             int valLen = SnmpPacket.ReadLength(data, pos, out pos);
-            if (valLen < 0 || pos + valLen > vbEnd) { return null; }
+            if (valLen < 0 || pos > vbEnd || valLen > vbEnd - pos) { return null; }
             SnmpValue val = SnmpPacket.DecodeValue(valTag, data, pos, valLen);
             if (val == null) { return null; }
             pos = pos + valLen;
@@ -276,19 +276,19 @@ public class SnmpPacket {
 
     private static int ReadLength(byte[] data, int offset, out int nextOffset) {
         nextOffset = offset;
-        if (offset >= data.Length) { return -1; }
-        int first = (int)data[offset];
+        if (data == null || offset < 0 || offset >= data.Length) { return -1; }
+        int first = (int)data[offset] & 255;
         if ((first & 128) == 0) {
             nextOffset = offset + 1;
             return first;
         }
         int numBytes = first & 127;
-        if (numBytes <= 0 || numBytes > 4 || offset + 1 + numBytes > data.Length) {
+        if (numBytes <= 0 || numBytes > 4 || numBytes > data.Length - 1 - offset) {
             return -1;
         }
         int len = 0;
         for (int i = 0; i < numBytes; i = i + 1) {
-            len = (len << 8) | (int)data[offset + 1 + i];
+            len = (len << 8) | ((int)data[offset + 1 + i] & 255);
         }
         if (len < 0) { return -1; }
         nextOffset = offset + 1 + numBytes;

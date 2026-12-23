@@ -100,10 +100,10 @@ public class SnmpOid {
 
     public static SnmpOid DecodeValueBytes(byte[] raw, int offset, int length) {
         List<int> arcs = new List<int>();
-        if (raw == null || length <= 0 || offset < 0 || offset + length > raw.Length) {
+        if (raw == null || length <= 0 || offset < 0 || offset > raw.Length || length > raw.Length - offset) {
             return new SnmpOid(arcs);
         }
-        int firstByte = (int)raw[offset];
+        int firstByte = (int)raw[offset] & 255;
         int first = firstByte / 40;
         if (first > 2) { first = 2; }
         int second = firstByte - first * 40;
