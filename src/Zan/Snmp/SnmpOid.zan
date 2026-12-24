@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text;
 
 namespace Zan.Snmp;
 
@@ -35,12 +36,12 @@ public class SnmpOid {
     }
 
     public string ToDottedString() {
-        string result = "";
+        StringBuilder sb = new StringBuilder();
         for (int i = 0; i < this.Arcs.Count; i = i + 1) {
-            if (i > 0) { result = result + "."; }
-            result = result + this.Arcs[i].ToString();
+            if (i > 0) { sb.Append("."); }
+            sb.Append(this.Arcs[i]);
         }
-        return result;
+        return sb.ToString();
     }
 
     public int CompareTo(SnmpOid other) {
