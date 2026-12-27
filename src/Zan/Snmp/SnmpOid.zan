@@ -1,5 +1,5 @@
+using System;
 using System.Collections.Generic;
-using System.Text;
 
 namespace Zan.Snmp;
 
@@ -19,40 +19,127 @@ public class SnmpOid {
         if (dotted == null || dotted.Length == 0 || dotted.Length > SnmpOid.MaxOidStringLen) {
             return new SnmpOid(arcs);
         }
-        string clean = dotted.Trim();
-        if (clean.StartsWith(".")) {
-            clean = clean.Substring(1, clean.Length - 1);
+        Span<byte> sp = new Span<byte>((nint)dotted, dotted.Length);
+        int start = 0;
+        int end = dotted.Length;
+        while (start < end && (int)sp[start] <= 32) {
+            start = start + 1;
         }
-        List<string> parts = clean.Split(".");
-        for (int i = 0; i < parts.Count && arcs.Count < SnmpOid.MaxOidArcs; i = i + 1) {
-            string p = parts[i].Trim();
-            if (p.Length == 0) { continue; }
-            int val = 0;
-            if (int.TryParse(p, out val) && val >= 0) {
-                arcs.Add(val);
+        while (end > start && (int)sp[end - 1] <= 32) {
+            end = end - 1;
+        }
+        if (start < end && sp[start] == (byte)46) {
+            start = start + 1;
+        }
+        if (start >= end) {
+            return new SnmpOid(arcs);
+        }
+
+        arcs.Reserve(16);
+        int pos = start;
+        while (pos <= end && arcs.Count < SnmpOid.MaxOidArcs) {
+            int segStart = pos;
+            while (pos < end && sp[pos] != (byte)46) {
+                pos = pos + 1;
+            }
+            int segEnd = pos;
+            pos = pos + 1;
+
+            while (segStart < segEnd && (int)sp[segStart] <= 32) {
+                segStart = segStart + 1;
+            }
+            while (segEnd > segStart && (int)sp[segEnd - 1] <= 32) {
+                segEnd = segEnd - 1;
+            }
+            if (segStart >= segEnd) { continue; }
+
+            int idx = segStart;
+            byte first = sp[idx];
+            bool neg = false;
+            if (first == (byte)43) {
+                idx = idx + 1;
+            } else if (first == (byte)45) {
+                neg = true;
+                idx = idx + 1;
+            }
+            if (idx >= segEnd) { continue; }
+
+            long acc = 0L;
+            bool ok = true;
+            while (idx < segEnd) {
+                int d = (int)sp[idx] - 48;
+                if (d < 0 || d > 9) {
+                    ok = false;
+                    break;
+                }
+                acc = acc * 10L + (long)d;
+                if (acc > 2147483647L) {
+                    ok = false;
+                    break;
+                }
+                idx = idx + 1;
+            }
+            if (ok && (!neg || acc == 0L)) {
+                arcs.Add((int)acc);
             }
         }
         return new SnmpOid(arcs);
     }
 
     public string ToDottedString() {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < this.Arcs.Count; i = i + 1) {
-            if (i > 0) { sb.Append("."); }
-            sb.Append(this.Arcs[i]);
+        int count = this.Arcs.Count;
+        if (count == 0) { return ""; }
+        byte[] buf = new byte[count * 12];
+        int pos = 0;
+        for (int i = 0; i < count; i = i + 1) {
+            if (i > 0) {
+                buf[pos] = (byte)46;
+                pos = pos + 1;
+            }
+            int val = this.Arcs[i];
+            if (val == 0) {
+                buf[pos] = (byte)48;
+                pos = pos + 1;
+            } else {
+                long n = (long)val;
+                if (n < 0L) {
+                    buf[pos] = (byte)45;
+                    pos = pos + 1;
+                    n = -n;
+                }
+                int numStart = pos;
+                while (n > 0L) {
+                    buf[pos] = (byte)(48L + (n % 10L));
+                    pos = pos + 1;
+                    n = n / 10L;
+                }
+                int lo = numStart;
+                int hi = pos - 1;
+                while (lo < hi) {
+                    byte tmp = buf[lo];
+                    buf[lo] = buf[hi];
+                    buf[hi] = tmp;
+                    lo = lo + 1;
+                    hi = hi - 1;
+                }
+            }
         }
-        return sb.ToString();
+        return NativeMemory.GetString((nint)buf, 0, pos);
     }
 
     public int CompareTo(SnmpOid other) {
         if (other == null) { return 1; }
-        int minLen = this.Arcs.Count < other.Arcs.Count ? this.Arcs.Count : other.Arcs.Count;
+        int aCount = this.Arcs.Count;
+        int bCount = other.Arcs.Count;
+        int minLen = aCount < bCount ? aCount : bCount;
         for (int i = 0; i < minLen; i = i + 1) {
-            if (this.Arcs[i] < other.Arcs[i]) { return -1; }
-            if (this.Arcs[i] > other.Arcs[i]) { return 1; }
+            int a = this.Arcs[i];
+            int b = other.Arcs[i];
+            if (a < b) { return -1; }
+            if (a > b) { return 1; }
         }
-        if (this.Arcs.Count < other.Arcs.Count) { return -1; }
-        if (this.Arcs.Count > other.Arcs.Count) { return 1; }
+        if (aCount < bCount) { return -1; }
+        if (aCount > bCount) { return 1; }
         return 0;
     }
 
@@ -60,7 +147,8 @@ public class SnmpOid {
         if (prefix == null || prefix.Arcs.Count > this.Arcs.Count) {
             return false;
         }
-        for (int i = 0; i < prefix.Arcs.Count; i = i + 1) {
+        int pCount = prefix.Arcs.Count;
+        for (int i = 0; i < pCount; i = i + 1) {
             if (this.Arcs[i] != prefix.Arcs[i]) {
                 return false;
             }
@@ -68,34 +156,72 @@ public class SnmpOid {
         return true;
     }
 
-    public byte[] EncodeValueBytes() {
-        List<byte> buf = new List<byte>();
-        if (this.Arcs.Count < 2) {
-            return new byte[0];
-        }
-        int first = this.Arcs[0] * 40 + this.Arcs[1];
-        buf.Add((byte)(first & 255));
-        for (int i = 2; i < this.Arcs.Count; i = i + 1) {
+    public int EncodedByteLength() {
+        int count = this.Arcs.Count;
+        if (count < 2) { return 0; }
+        int total = 1;
+        for (int i = 2; i < count; i = i + 1) {
             int sub = this.Arcs[i];
             if (sub < 128) {
-                buf.Add((byte)sub);
+                total = total + 1;
+            } else if (sub < 16384) {
+                total = total + 2;
+            } else if (sub < 2097152) {
+                total = total + 3;
+            } else if (sub < 268435456) {
+                total = total + 4;
             } else {
-                List<byte> chunks = new List<byte>();
-                chunks.Add((byte)(sub & 127));
-                int rem = sub >> 7;
-                while (rem > 0) {
-                    chunks.Add((byte)((rem & 127) | 128));
-                    rem = rem >> 7;
-                }
-                for (int j = chunks.Count - 1; j >= 0; j = j - 1) {
-                    buf.Add(chunks[j]);
-                }
+                total = total + 5;
             }
         }
-        byte[] outArr = new byte[buf.Count];
-        for (int i = 0; i < buf.Count; i = i + 1) {
-            outArr[i] = buf[i];
+        return total;
+    }
+
+    public int WriteEncodedBytes(byte[] dst, int pos) {
+        int count = this.Arcs.Count;
+        if (count < 2) { return pos; }
+        int first = this.Arcs[0] * 40 + this.Arcs[1];
+        dst[pos] = (byte)(first & 255);
+        pos = pos + 1;
+        for (int i = 2; i < count; i = i + 1) {
+            int sub = this.Arcs[i];
+            if (sub < 128) {
+                dst[pos] = (byte)sub;
+                pos = pos + 1;
+            } else if (sub < 16384) {
+                dst[pos] = (byte)(((sub >> 7) & 127) | 128);
+                dst[pos + 1] = (byte)(sub & 127);
+                pos = pos + 2;
+            } else if (sub < 2097152) {
+                dst[pos] = (byte)(((sub >> 14) & 127) | 128);
+                dst[pos + 1] = (byte)(((sub >> 7) & 127) | 128);
+                dst[pos + 2] = (byte)(sub & 127);
+                pos = pos + 3;
+            } else if (sub < 268435456) {
+                dst[pos] = (byte)(((sub >> 21) & 127) | 128);
+                dst[pos + 1] = (byte)(((sub >> 14) & 127) | 128);
+                dst[pos + 2] = (byte)(((sub >> 7) & 127) | 128);
+                dst[pos + 3] = (byte)(sub & 127);
+                pos = pos + 4;
+            } else {
+                dst[pos] = (byte)(((sub >> 28) & 127) | 128);
+                dst[pos + 1] = (byte)(((sub >> 21) & 127) | 128);
+                dst[pos + 2] = (byte)(((sub >> 14) & 127) | 128);
+                dst[pos + 3] = (byte)(((sub >> 7) & 127) | 128);
+                dst[pos + 4] = (byte)(sub & 127);
+                pos = pos + 5;
+            }
         }
+        return pos;
+    }
+
+    public byte[] EncodeValueBytes() {
+        int len = this.EncodedByteLength();
+        if (len == 0) {
+            return new byte[0];
+        }
+        byte[] outArr = new byte[len];
+        this.WriteEncodedBytes(outArr, 0);
         return outArr;
     }
 
@@ -104,6 +230,10 @@ public class SnmpOid {
         if (raw == null || length <= 0 || offset < 0 || offset > raw.Length || length > raw.Length - offset) {
             return new SnmpOid(arcs);
         }
+        int cap = length + 1;
+        if (cap > SnmpOid.MaxOidArcs) { cap = SnmpOid.MaxOidArcs; }
+        arcs.Reserve(cap);
+
         int firstByte = (int)raw[offset] & 255;
         int first = firstByte / 40;
         if (first > 2) { first = 2; }

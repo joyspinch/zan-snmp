@@ -1,5 +1,5 @@
+using System;
 using System.Collections.Generic;
-using System.Text;
 
 namespace Zan.Snmp;
 
@@ -25,29 +25,58 @@ public class SnmpPacket {
     }
 
     public byte[] Encode() {
-        List<byte> vbListContent = new List<byte>();
-        for (int i = 0; i < this.VarBinds.Count; i = i + 1) {
+        // Pass 1: 精确测算 BER TLV 字节总长，单次分配输出缓冲。
+        int vbCount = this.VarBinds.Count;
+        int vbListContentLen = 0;
+        for (int i = 0; i < vbCount; i = i + 1) {
             SnmpVarBind vb = this.VarBinds[i];
-            List<byte> vbContent = new List<byte>();
-            SnmpPacket.WriteTlv(vbContent, (byte)6, vb.Oid.EncodeValueBytes());
-            SnmpPacket.WriteValue(vbContent, vb.Value);
-            SnmpPacket.WriteTlvList(vbListContent, (byte)0x30, vbContent);
+            int oidContentLen = vb.Oid.EncodedByteLength();
+            int vbContentLen = SnmpPacket.TlvSize(oidContentLen) + SnmpPacket.ValueTlvSize(vb.Value);
+            vbListContentLen = vbListContentLen + SnmpPacket.TlvSize(vbContentLen);
         }
 
-        List<byte> pduContent = new List<byte>();
-        SnmpPacket.WriteTlv(pduContent, (byte)2, SnmpPacket.EncodeSignedInt((long)this.RequestId));
-        SnmpPacket.WriteTlv(pduContent, (byte)2, SnmpPacket.EncodeSignedInt((long)this.ErrorStatus));
-        SnmpPacket.WriteTlv(pduContent, (byte)2, SnmpPacket.EncodeSignedInt((long)this.ErrorIndex));
-        SnmpPacket.WriteTlvList(pduContent, (byte)0x30, vbListContent);
+        int reqIdLen = SnmpPacket.SignedIntContentSize((long)this.RequestId);
+        int errStatusLen = SnmpPacket.SignedIntContentSize((long)this.ErrorStatus);
+        int errIndexLen = SnmpPacket.SignedIntContentSize((long)this.ErrorIndex);
+        int pduContentLen = SnmpPacket.TlvSize(reqIdLen)
+            + SnmpPacket.TlvSize(errStatusLen)
+            + SnmpPacket.TlvSize(errIndexLen)
+            + SnmpPacket.TlvSize(vbListContentLen);
 
-        List<byte> msgContent = new List<byte>();
-        SnmpPacket.WriteTlv(msgContent, (byte)2, SnmpPacket.EncodeSignedInt((long)((int)this.Version)));
-        SnmpPacket.WriteTlv(msgContent, (byte)4, Encoding.UTF8.GetBytes(this.Community));
-        SnmpPacket.WriteTlvList(msgContent, (byte)((int)this.PduType), pduContent);
+        int verLen = SnmpPacket.SignedIntContentSize((long)((int)this.Version));
+        int commLen = this.Community.Length;
+        int msgContentLen = SnmpPacket.TlvSize(verLen)
+            + SnmpPacket.TlvSize(commLen)
+            + SnmpPacket.TlvSize(pduContentLen);
 
-        List<byte> packet = new List<byte>();
-        SnmpPacket.WriteTlvList(packet, (byte)0x30, msgContent);
-        return SnmpPacket.ToByteArray(packet);
+        int totalLen = SnmpPacket.TlvSize(msgContentLen);
+        byte[] outBuf = new byte[totalLen];
+
+        // Pass 2: 直接单遍写入 BER 报文。
+        int pos = SnmpPacket.WriteTagAndLen(outBuf, 0, (byte)0x30, msgContentLen);
+        pos = SnmpPacket.WriteSignedIntTlv(outBuf, pos, (byte)2, (long)((int)this.Version), verLen);
+        pos = SnmpPacket.WriteTagAndLen(outBuf, pos, (byte)4, commLen);
+        if (commLen > 0) {
+            NativeMemory.Copy((nint)outBuf + (nint)pos, (nint)this.Community, commLen);
+            pos = pos + commLen;
+        }
+        pos = SnmpPacket.WriteTagAndLen(outBuf, pos, (byte)((int)this.PduType), pduContentLen);
+        pos = SnmpPacket.WriteSignedIntTlv(outBuf, pos, (byte)2, (long)this.RequestId, reqIdLen);
+        pos = SnmpPacket.WriteSignedIntTlv(outBuf, pos, (byte)2, (long)this.ErrorStatus, errStatusLen);
+        pos = SnmpPacket.WriteSignedIntTlv(outBuf, pos, (byte)2, (long)this.ErrorIndex, errIndexLen);
+        pos = SnmpPacket.WriteTagAndLen(outBuf, pos, (byte)0x30, vbListContentLen);
+
+        for (int i = 0; i < vbCount; i = i + 1) {
+            SnmpVarBind vb = this.VarBinds[i];
+            int oidContentLen = vb.Oid.EncodedByteLength();
+            int vbContentLen = SnmpPacket.TlvSize(oidContentLen) + SnmpPacket.ValueTlvSize(vb.Value);
+            pos = SnmpPacket.WriteTagAndLen(outBuf, pos, (byte)0x30, vbContentLen);
+            pos = SnmpPacket.WriteTagAndLen(outBuf, pos, (byte)6, oidContentLen);
+            pos = vb.Oid.WriteEncodedBytes(outBuf, pos);
+            pos = SnmpPacket.WriteValueDirect(outBuf, pos, vb.Value);
+        }
+
+        return outBuf;
     }
 
     private static const int MaxPacketBytes = 65536;
@@ -55,17 +84,18 @@ public class SnmpPacket {
 
     public static SnmpPacket Decode(byte[] data) {
         if (data == null || data.Length < 10 || data.Length > SnmpPacket.MaxPacketBytes) { return null; }
+        int dataLen = data.Length;
         int pos = 0;
         if (data[pos] != (byte)0x30) { return null; }
         pos = pos + 1;
-        int msgLen = SnmpPacket.ReadLength(data, pos, out pos);
-        if (msgLen < 0 || pos > data.Length || msgLen > data.Length - pos) { return null; }
+        int msgLen = SnmpPacket.ReadLength(data, dataLen, pos, out pos);
+        if (msgLen < 0 || pos > dataLen || msgLen > dataLen - pos) { return null; }
         int msgEnd = pos + msgLen;
 
         // Version
         if (pos >= msgEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
-        int verLen = SnmpPacket.ReadLength(data, pos, out pos);
+        int verLen = SnmpPacket.ReadLength(data, msgEnd, pos, out pos);
         if (verLen <= 0 || verLen > 8 || pos > msgEnd || verLen > msgEnd - pos) { return null; }
         long verVal = SnmpPacket.DecodeSignedInt(data, pos, verLen);
         pos = pos + verLen;
@@ -74,17 +104,16 @@ public class SnmpPacket {
         // Community
         if (pos >= msgEnd || data[pos] != (byte)4) { return null; }
         pos = pos + 1;
-        int commLen = SnmpPacket.ReadLength(data, pos, out pos);
+        int commLen = SnmpPacket.ReadLength(data, msgEnd, pos, out pos);
         if (commLen < 0 || pos > msgEnd || commLen > msgEnd - pos) { return null; }
-        byte[] commBytes = SnmpPacket.Slice(data, pos, commLen);
-        string community = Encoding.UTF8.GetString(commBytes);
+        string community = commLen > 0 ? NativeMemory.GetString((nint)data, pos, commLen) : "";
         pos = pos + commLen;
 
         // PDU
         if (pos >= msgEnd) { return null; }
         int pduTag = (int)data[pos] & 255;
         pos = pos + 1;
-        int pduLen = SnmpPacket.ReadLength(data, pos, out pos);
+        int pduLen = SnmpPacket.ReadLength(data, msgEnd, pos, out pos);
         if (pduLen < 0 || pos > msgEnd || pduLen > msgEnd - pos) { return null; }
         int pduEnd = pos + pduLen;
 
@@ -93,7 +122,7 @@ public class SnmpPacket {
         // RequestId
         if (pos >= pduEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
-        int reqIdLen = SnmpPacket.ReadLength(data, pos, out pos);
+        int reqIdLen = SnmpPacket.ReadLength(data, pduEnd, pos, out pos);
         if (reqIdLen <= 0 || reqIdLen > 8 || pos > pduEnd || reqIdLen > pduEnd - pos) { return null; }
         int reqId = (int)SnmpPacket.DecodeSignedInt(data, pos, reqIdLen);
         pos = pos + reqIdLen;
@@ -101,7 +130,7 @@ public class SnmpPacket {
         // ErrorStatus / NonRepeaters
         if (pos >= pduEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
-        int errLen = SnmpPacket.ReadLength(data, pos, out pos);
+        int errLen = SnmpPacket.ReadLength(data, pduEnd, pos, out pos);
         if (errLen <= 0 || errLen > 8 || pos > pduEnd || errLen > pduEnd - pos) { return null; }
         int errStatus = (int)SnmpPacket.DecodeSignedInt(data, pos, errLen);
         pos = pos + errLen;
@@ -109,7 +138,7 @@ public class SnmpPacket {
         // ErrorIndex / MaxRepetitions
         if (pos >= pduEnd || data[pos] != (byte)2) { return null; }
         pos = pos + 1;
-        int errIdxLen = SnmpPacket.ReadLength(data, pos, out pos);
+        int errIdxLen = SnmpPacket.ReadLength(data, pduEnd, pos, out pos);
         if (errIdxLen <= 0 || errIdxLen > 8 || pos > pduEnd || errIdxLen > pduEnd - pos) { return null; }
         int errIndex = (int)SnmpPacket.DecodeSignedInt(data, pos, errIdxLen);
         pos = pos + errIdxLen;
@@ -117,11 +146,12 @@ public class SnmpPacket {
         SnmpPacket pkt = new SnmpPacket(version, community, pduType, reqId);
         pkt.ErrorStatus = errStatus;
         pkt.ErrorIndex = errIndex;
+        pkt.VarBinds.Reserve(4);
 
         // VarBindList SEQUENCE
         if (pos >= pduEnd || data[pos] != (byte)0x30) { return null; }
         pos = pos + 1;
-        int vblLen = SnmpPacket.ReadLength(data, pos, out pos);
+        int vblLen = SnmpPacket.ReadLength(data, pduEnd, pos, out pos);
         if (vblLen < 0 || pos > pduEnd || vblLen > pduEnd - pos) { return null; }
         int vblEnd = pos + vblLen;
 
@@ -129,13 +159,13 @@ public class SnmpPacket {
             if (pkt.VarBinds.Count >= SnmpPacket.MaxVarBinds) { return null; }
             if (data[pos] != (byte)0x30) { return null; }
             pos = pos + 1;
-            int vbLen = SnmpPacket.ReadLength(data, pos, out pos);
+            int vbLen = SnmpPacket.ReadLength(data, vblEnd, pos, out pos);
             if (vbLen < 0 || pos > vblEnd || vbLen > vblEnd - pos) { return null; }
             int vbEnd = pos + vbLen;
 
             if (pos >= vbEnd || data[pos] != (byte)6) { return null; }
             pos = pos + 1;
-            int oidLen = SnmpPacket.ReadLength(data, pos, out pos);
+            int oidLen = SnmpPacket.ReadLength(data, vbEnd, pos, out pos);
             if (oidLen < 0 || pos > vbEnd || oidLen > vbEnd - pos) { return null; }
             SnmpOid oid = SnmpOid.DecodeValueBytes(data, pos, oidLen);
             pos = pos + oidLen;
@@ -143,7 +173,7 @@ public class SnmpPacket {
             if (pos >= vbEnd) { return null; }
             int valTag = (int)data[pos] & 255;
             pos = pos + 1;
-            int valLen = SnmpPacket.ReadLength(data, pos, out pos);
+            int valLen = SnmpPacket.ReadLength(data, vbEnd, pos, out pos);
             if (valLen < 0 || pos > vbEnd || valLen > vbEnd - pos) { return null; }
             SnmpValue val = SnmpPacket.DecodeValue(valTag, data, pos, valLen);
             if (val == null) { return null; }
@@ -164,36 +194,165 @@ public class SnmpPacket {
         return SnmpPduType.TrapV2;
     }
 
-    private static void WriteValue(List<byte> dst, SnmpValue val) {
+    private static int LengthFieldSize(int len) {
+        if (len < 128) { return 1; }
+        if (len < 256) { return 2; }
+        if (len < 65536) { return 3; }
+        return 4;
+    }
+
+    private static int TlvSize(int contentLen) {
+        return 1 + SnmpPacket.LengthFieldSize(contentLen) + contentLen;
+    }
+
+    private static int ValueTlvSize(SnmpValue val) {
         if (val == null || val.Type == SnmpValueType.Null) {
-            SnmpPacket.WriteTlv(dst, (byte)5, new byte[0]);
-            return;
+            return 2;
         }
         if (val.Type == SnmpValueType.Integer) {
-            SnmpPacket.WriteTlv(dst, (byte)2, SnmpPacket.EncodeSignedInt(val.IntValue));
-            return;
+            return SnmpPacket.TlvSize(SnmpPacket.SignedIntContentSize(val.IntValue));
         }
         if (val.Type == SnmpValueType.Counter32 || val.Type == SnmpValueType.Gauge32 || val.Type == SnmpValueType.TimeTicks || val.Type == SnmpValueType.Counter64) {
-            SnmpPacket.WriteTlv(dst, (byte)((int)val.Type), SnmpPacket.EncodeUnsignedInt(val.IntValue));
-            return;
+            return SnmpPacket.TlvSize(SnmpPacket.UnsignedIntContentSize(val.IntValue));
         }
         if (val.Type == SnmpValueType.IpAddress) {
-            byte[] ip4 = new byte[4];
-            for (int i = 0; i < 4 && i < val.BytesValue.Length; i = i + 1) {
-                ip4[i] = val.BytesValue[i];
-            }
-            SnmpPacket.WriteTlv(dst, (byte)64, ip4);
-            return;
+            return 6;
         }
         if (val.Type == SnmpValueType.OctetString) {
-            SnmpPacket.WriteTlv(dst, (byte)4, val.BytesValue);
-            return;
+            int len = val.BytesValue != null ? val.BytesValue.Length : 0;
+            return SnmpPacket.TlvSize(len);
         }
         if (val.Type == SnmpValueType.ObjectIdentifier) {
-            SnmpPacket.WriteTlv(dst, (byte)6, val.OidValue.EncodeValueBytes());
-            return;
+            return SnmpPacket.TlvSize(val.OidValue.EncodedByteLength());
         }
-        SnmpPacket.WriteTlv(dst, (byte)((int)val.Type), new byte[0]);
+        return 2;
+    }
+
+    private static int WriteValueDirect(byte[] dst, int pos, SnmpValue val) {
+        if (val == null || val.Type == SnmpValueType.Null) {
+            dst[pos] = (byte)5;
+            dst[pos + 1] = (byte)0;
+            return pos + 2;
+        }
+        if (val.Type == SnmpValueType.Integer) {
+            int contentLen = SnmpPacket.SignedIntContentSize(val.IntValue);
+            return SnmpPacket.WriteSignedIntTlv(dst, pos, (byte)2, val.IntValue, contentLen);
+        }
+        if (val.Type == SnmpValueType.Counter32 || val.Type == SnmpValueType.Gauge32 || val.Type == SnmpValueType.TimeTicks || val.Type == SnmpValueType.Counter64) {
+            int contentLen = SnmpPacket.UnsignedIntContentSize(val.IntValue);
+            return SnmpPacket.WriteUnsignedIntTlv(dst, pos, (byte)((int)val.Type), val.IntValue, contentLen);
+        }
+        if (val.Type == SnmpValueType.IpAddress) {
+            dst[pos] = (byte)64;
+            dst[pos + 1] = (byte)4;
+            int srcLen = val.BytesValue != null ? val.BytesValue.Length : 0;
+            for (int i = 0; i < 4; i = i + 1) {
+                dst[pos + 2 + i] = i < srcLen ? val.BytesValue[i] : (byte)0;
+            }
+            return pos + 6;
+        }
+        if (val.Type == SnmpValueType.OctetString) {
+            int len = val.BytesValue != null ? val.BytesValue.Length : 0;
+            pos = SnmpPacket.WriteTagAndLen(dst, pos, (byte)4, len);
+            if (len > 0) {
+                NativeMemory.Copy((nint)dst + (nint)pos, (nint)val.BytesValue, len);
+                pos = pos + len;
+            }
+            return pos;
+        }
+        if (val.Type == SnmpValueType.ObjectIdentifier) {
+            int oidLen = val.OidValue.EncodedByteLength();
+            pos = SnmpPacket.WriteTagAndLen(dst, pos, (byte)6, oidLen);
+            return val.OidValue.WriteEncodedBytes(dst, pos);
+        }
+        dst[pos] = (byte)((int)val.Type);
+        dst[pos + 1] = (byte)0;
+        return pos + 2;
+    }
+
+    private static int WriteTagAndLen(byte[] dst, int pos, byte tag, int len) {
+        dst[pos] = tag;
+        pos = pos + 1;
+        if (len < 128) {
+            dst[pos] = (byte)len;
+            return pos + 1;
+        }
+        if (len < 256) {
+            dst[pos] = (byte)0x81;
+            dst[pos + 1] = (byte)len;
+            return pos + 2;
+        }
+        if (len < 65536) {
+            dst[pos] = (byte)0x82;
+            dst[pos + 1] = (byte)((len >> 8) & 255);
+            dst[pos + 2] = (byte)(len & 255);
+            return pos + 3;
+        }
+        dst[pos] = (byte)0x83;
+        dst[pos + 1] = (byte)((len >> 16) & 255);
+        dst[pos + 2] = (byte)((len >> 8) & 255);
+        dst[pos + 3] = (byte)(len & 255);
+        return pos + 4;
+    }
+
+    private static int SignedIntContentSize(long value) {
+        if (value == 0L) { return 1; }
+        int count = 0;
+        long cur = value;
+        while (true) {
+            int b = (int)(cur & 255L);
+            count = count + 1;
+            cur = cur >> 8;
+            if (value > 0L) {
+                if (cur == 0L && (b & 128) == 0) { return count; }
+            } else {
+                if (cur == -1L && (b & 128) != 0) { return count; }
+            }
+        }
+    }
+
+    private static int WriteSignedIntTlv(byte[] dst, int pos, byte tag, long value, int contentLen) {
+        dst[pos] = tag;
+        dst[pos + 1] = (byte)contentLen;
+        pos = pos + 2;
+        for (int i = contentLen - 1; i >= 0; i = i - 1) {
+            dst[pos] = (byte)((value >> (i * 8)) & 255L);
+            pos = pos + 1;
+        }
+        return pos;
+    }
+
+    private static int UnsignedIntContentSize(long value) {
+        if (value <= 0L) { return 1; }
+        int count = 0;
+        long cur = value;
+        int lastByte = 0;
+        while (cur > 0L) {
+            lastByte = (int)(cur & 255L);
+            count = count + 1;
+            cur = cur >> 8;
+        }
+        if ((lastByte & 128) != 0) {
+            count = count + 1;
+        }
+        return count;
+    }
+
+    private static int WriteUnsignedIntTlv(byte[] dst, int pos, byte tag, long value, int contentLen) {
+        dst[pos] = tag;
+        dst[pos + 1] = (byte)contentLen;
+        pos = pos + 2;
+        if (value <= 0L) {
+            dst[pos] = (byte)0;
+            return pos + 1;
+        }
+        for (int i = contentLen - 1; i >= 0; i = i - 1) {
+            int shift = i * 8;
+            byte b = shift >= 64 ? (byte)0 : (byte)((value >> shift) & 255L);
+            dst[pos] = b;
+            pos = pos + 1;
+        }
+        return pos;
     }
 
     private static SnmpValue DecodeValue(int tag, byte[] data, int offset, int length) {
@@ -202,7 +361,7 @@ public class SnmpPacket {
             return SnmpValue.Integer(SnmpPacket.DecodeSignedInt(data, offset, length));
         }
         if (tag == 4) {
-            return SnmpValue.OctetBytes(SnmpPacket.Slice(data, offset, length));
+            return SnmpValue.OctetBytesSlice(data, offset, length);
         }
         if (tag == 5) {
             return SnmpValue.Null();
@@ -212,7 +371,7 @@ public class SnmpPacket {
         }
         if (tag == 64) {
             if (length != 4) { return null; }
-            return SnmpValue.IpAddressBytes(SnmpPacket.Slice(data, offset, length));
+            return SnmpValue.IpAddressSlice(data, offset);
         }
         if (tag == 65) {
             if (length <= 0 || length > 9) { return null; }
@@ -239,51 +398,16 @@ public class SnmpPacket {
         return SnmpValue.Null();
     }
 
-    private static void WriteTlv(List<byte> dst, byte tag, byte[] content) {
-        dst.Add(tag);
-        int len = content != null ? content.Length : 0;
-        SnmpPacket.WriteLength(dst, len);
-        for (int i = 0; i < len; i = i + 1) {
-            dst.Add(content[i]);
-        }
-    }
-
-    private static void WriteTlvList(List<byte> dst, byte tag, List<byte> content) {
-        dst.Add(tag);
-        SnmpPacket.WriteLength(dst, content.Count);
-        for (int i = 0; i < content.Count; i = i + 1) {
-            dst.Add(content[i]);
-        }
-    }
-
-    private static void WriteLength(List<byte> dst, int len) {
-        if (len < 128) {
-            dst.Add((byte)len);
-        } else if (len < 256) {
-            dst.Add((byte)0x81);
-            dst.Add((byte)len);
-        } else if (len < 65536) {
-            dst.Add((byte)0x82);
-            dst.Add((byte)((len >> 8) & 255));
-            dst.Add((byte)(len & 255));
-        } else {
-            dst.Add((byte)0x83);
-            dst.Add((byte)((len >> 16) & 255));
-            dst.Add((byte)((len >> 8) & 255));
-            dst.Add((byte)(len & 255));
-        }
-    }
-
-    private static int ReadLength(byte[] data, int offset, out int nextOffset) {
+    private static int ReadLength(byte[] data, int limit, int offset, out int nextOffset) {
         nextOffset = offset;
-        if (data == null || offset < 0 || offset >= data.Length) { return -1; }
+        if (offset < 0 || offset >= limit) { return -1; }
         int first = (int)data[offset] & 255;
         if ((first & 128) == 0) {
             nextOffset = offset + 1;
             return first;
         }
         int numBytes = first & 127;
-        if (numBytes <= 0 || numBytes > 4 || numBytes > data.Length - 1 - offset) {
+        if (numBytes <= 0 || numBytes > 4 || numBytes > limit - 1 - offset) {
             return -1;
         }
         int len = 0;
@@ -295,60 +419,12 @@ public class SnmpPacket {
         return len;
     }
 
-    private static byte[] EncodeSignedInt(long value) {
-        if (value == 0L) {
-            byte[] zero = new byte[1];
-            zero[0] = (byte)0;
-            return zero;
-        }
-        List<byte> rev = new List<byte>();
-        long cur = value;
-        bool done = false;
-        while (!done) {
-            byte b = (byte)(cur & 255L);
-            rev.Add(b);
-            cur = cur >> 8;
-            if (value > 0L) {
-                if (cur == 0L && (((int)b) & 128) == 0) { done = true; }
-            } else {
-                if (cur == -1L && (((int)b) & 128) != 0) { done = true; }
-            }
-        }
-        byte[] outArr = new byte[rev.Count];
-        for (int i = 0; i < rev.Count; i = i + 1) {
-            outArr[i] = rev[rev.Count - 1 - i];
-        }
-        return outArr;
-    }
-
-    private static byte[] EncodeUnsignedInt(long value) {
-        if (value <= 0L) {
-            byte[] zero = new byte[1];
-            zero[0] = (byte)0;
-            return zero;
-        }
-        List<byte> rev = new List<byte>();
-        long cur = value;
-        while (cur > 0L) {
-            rev.Add((byte)(cur & 255L));
-            cur = cur >> 8;
-        }
-        if ((((int)rev[rev.Count - 1]) & 128) != 0) {
-            rev.Add((byte)0);
-        }
-        byte[] outArr = new byte[rev.Count];
-        for (int i = 0; i < rev.Count; i = i + 1) {
-            outArr[i] = rev[rev.Count - 1 - i];
-        }
-        return outArr;
-    }
-
     private static long DecodeSignedInt(byte[] data, int offset, int length) {
         if (length <= 0) { return 0L; }
-        int first = (int)data[offset];
+        int first = (int)data[offset] & 255;
         long result = (first & 128) != 0 ? -1L : 0L;
         for (int i = 0; i < length; i = i + 1) {
-            result = (result << 8) | (long)((int)data[offset + i]);
+            result = (result << 8) | (long)((int)data[offset + i] & 255);
         }
         return result;
     }
@@ -356,24 +432,8 @@ public class SnmpPacket {
     private static long DecodeUnsignedInt(byte[] data, int offset, int length) {
         long result = 0L;
         for (int i = 0; i < length; i = i + 1) {
-            result = (result << 8) | (long)((int)data[offset + i]);
+            result = (result << 8) | (long)((int)data[offset + i] & 255);
         }
         return result;
-    }
-
-    private static byte[] Slice(byte[] data, int offset, int length) {
-        byte[] outArr = new byte[length];
-        for (int i = 0; i < length; i = i + 1) {
-            outArr[i] = data[offset + i];
-        }
-        return outArr;
-    }
-
-    private static byte[] ToByteArray(List<byte> list) {
-        byte[] outArr = new byte[list.Count];
-        for (int i = 0; i < list.Count; i = i + 1) {
-            outArr[i] = list[i];
-        }
-        return outArr;
     }
 }

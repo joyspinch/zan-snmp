@@ -77,9 +77,13 @@ public class SnmpClient : IDisposable {
     }
 
     public SnmpVarBind GetNext(string oid) {
+        return this.GetNextOid(SnmpOid.Parse(oid));
+    }
+
+    public SnmpVarBind GetNextOid(SnmpOid oid) {
         if (this._disposed) { return null; }
         SnmpPacket req = new SnmpPacket(this.Version, this.Community, SnmpPduType.GetNextRequest, this.NextId());
-        req.VarBinds.Add(new SnmpVarBind(SnmpOid.Parse(oid), SnmpValue.Null()));
+        req.VarBinds.Add(new SnmpVarBind(oid, SnmpValue.Null()));
         List<SnmpVarBind> results = this.SendAndExtract(req);
         return results.Count > 0 ? results[0] : null;
     }
@@ -106,16 +110,15 @@ public class SnmpClient : IDisposable {
         if (this._disposed) { return collected; }
         int limit = maxEntries > 0 ? maxEntries : 256;
         SnmpOid root = SnmpOid.Parse(rootOid);
-        string cursor = root.ToDottedString();
+        SnmpOid cursor = root;
         for (int step = 0; step < limit; step = step + 1) {
-            SnmpVarBind next = this.GetNext(cursor);
+            SnmpVarBind next = this.GetNextOid(cursor);
             if (next == null) { break; }
             if (next.Value.Type == SnmpValueType.EndOfMibView) { break; }
             if (!next.Oid.StartsWith(root)) { break; }
-            string nextStr = next.Oid.ToDottedString();
-            if (nextStr == cursor) { break; }
+            if (next.Oid.CompareTo(cursor) == 0) { break; }
             collected.Add(next);
-            cursor = nextStr;
+            cursor = next.Oid;
         }
         return collected;
     }
