@@ -7,7 +7,7 @@ namespace Zan.Snmp;
 public class SnmpOid {
     public List<int> Arcs;
 
-    public SnmpOid(List<int> arcs) {
+    public SnmpOid(List<int>? arcs) {
         this.Arcs = arcs != null ? arcs : new List<int>();
     }
 

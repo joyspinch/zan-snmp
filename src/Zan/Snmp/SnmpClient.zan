@@ -14,9 +14,9 @@ public class SnmpClient : IDisposable {
     public SnmpVersion Version;
     public int TimeoutMs;
 
-    private UdpSocket _socket;
+    private UdpSocket? _socket;
     private Func<byte[], byte[]> _customExchange;
-    private Action _onClose;
+    private Action? _onClose;
     private int _nextRequestId;
     private bool _disposed;
 
@@ -76,11 +76,11 @@ public class SnmpClient : IDisposable {
         return this.SendAndExtract(req);
     }
 
-    public SnmpVarBind GetNext(string oid) {
+    public SnmpVarBind? GetNext(string oid) {
         return this.GetNextOid(SnmpOid.Parse(oid));
     }
 
-    public SnmpVarBind GetNextOid(SnmpOid oid) {
+    public SnmpVarBind? GetNextOid(SnmpOid oid) {
         if (this._disposed) { return null; }
         SnmpPacket req = new SnmpPacket(this.Version, this.Community, SnmpPduType.GetNextRequest, this.NextId());
         req.VarBinds.Add(new SnmpVarBind(oid, SnmpValue.Null()));
@@ -97,7 +97,7 @@ public class SnmpClient : IDisposable {
         return this.SendAndExtract(req);
     }
 
-    public SnmpVarBind Set(string oid, SnmpValue value) {
+    public SnmpVarBind? Set(string oid, SnmpValue value) {
         if (this._disposed) { return null; }
         SnmpPacket req = new SnmpPacket(this.Version, this.Community, SnmpPduType.SetRequest, this.NextId());
         req.VarBinds.Add(new SnmpVarBind(SnmpOid.Parse(oid), value));
@@ -112,7 +112,7 @@ public class SnmpClient : IDisposable {
         SnmpOid root = SnmpOid.Parse(rootOid);
         SnmpOid cursor = root;
         for (int step = 0; step < limit; step = step + 1) {
-            SnmpVarBind next = this.GetNextOid(cursor);
+            SnmpVarBind? next = this.GetNextOid(cursor);
             if (next == null) { break; }
             if (next.Value.Type == SnmpValueType.EndOfMibView) { break; }
             if (!next.Oid.StartsWith(root)) { break; }
@@ -127,24 +127,24 @@ public class SnmpClient : IDisposable {
         if (this._disposed) { return; }
         this._disposed = true;
         if (this._socket != null) {
-            this._socket.Dispose();
+            this._socket!.Dispose();
             this._socket = null;
         }
         if (this._onClose != null) {
-            this._onClose();
+            this._onClose!();
             this._onClose = null;
         }
     }
 
     private List<SnmpVarBind> SendAndExtract(SnmpPacket request) {
-        byte[] rawReq = request.Encode();
+        byte[]? rawReq = request.Encode();
         byte[] rawResp = this._customExchange != null
             ? this._customExchange(rawReq)
-            : (this._socket != null ? this._socket.Exchange(this.Host, this.Port, rawReq, this.TimeoutMs, 4096) : new byte[0]);
+            : (this._socket != null ? this._socket!.Exchange(this.Host, this.Port, rawReq, this.TimeoutMs, 4096) : new byte[0]);
         if (rawResp == null || rawResp.Length == 0) {
             return new List<SnmpVarBind>();
         }
-        SnmpPacket resp = SnmpPacket.Decode(rawResp);
+        SnmpPacket? resp = SnmpPacket.Decode(rawResp);
         if (resp == null || resp.ErrorStatus != 0) {
             return new List<SnmpVarBind>();
         }

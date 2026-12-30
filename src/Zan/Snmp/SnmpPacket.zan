@@ -24,7 +24,7 @@ public class SnmpPacket {
         this.VarBinds = new List<SnmpVarBind>();
     }
 
-    public byte[] Encode() {
+    public byte[]? Encode() {
         // Pass 1: 精确测算 BER TLV 字节总长，单次分配输出缓冲。
         int vbCount = this.VarBinds.Count;
         int vbListContentLen = 0;
@@ -82,7 +82,7 @@ public class SnmpPacket {
     private static const int MaxPacketBytes = 65536;
     private static const int MaxVarBinds = 256;
 
-    public static SnmpPacket Decode(byte[] data) {
+    public static SnmpPacket? Decode(byte[] data) {
         if (data == null || data.Length < 10 || data.Length > SnmpPacket.MaxPacketBytes) { return null; }
         int dataLen = data.Length;
         int pos = 0;
@@ -175,7 +175,7 @@ public class SnmpPacket {
             pos = pos + 1;
             int valLen = SnmpPacket.ReadLength(data, vbEnd, pos, out pos);
             if (valLen < 0 || pos > vbEnd || valLen > vbEnd - pos) { return null; }
-            SnmpValue val = SnmpPacket.DecodeValue(valTag, data, pos, valLen);
+            SnmpValue? val = SnmpPacket.DecodeValue(valTag, data, pos, valLen);
             if (val == null) { return null; }
             pos = pos + valLen;
 
@@ -355,7 +355,7 @@ public class SnmpPacket {
         return pos;
     }
 
-    private static SnmpValue DecodeValue(int tag, byte[] data, int offset, int length) {
+    private static SnmpValue? DecodeValue(int tag, byte[] data, int offset, int length) {
         if (tag == 2) {
             if (length <= 0 || length > 8) { return null; }
             return SnmpValue.Integer(SnmpPacket.DecodeSignedInt(data, offset, length));

@@ -7,15 +7,15 @@ namespace Zan.Snmp;
 public class SnmpValue {
     public SnmpValueType Type;
     public long IntValue;
-    private string _stringValue;
-    private byte[] _bytesValue;
-    private SnmpOid _oidValue;
+    private string? _stringValue;
+    private byte[]? _bytesValue;
+    private SnmpOid? _oidValue;
 
     public string StringValue {
         get {
             if (this._stringValue == null) {
                 if (this.Type == SnmpValueType.ObjectIdentifier && this._oidValue != null) {
-                    this._stringValue = this._oidValue.ToDottedString();
+                    this._stringValue = this._oidValue!.ToDottedString();
                 } else {
                     this._stringValue = "";
                 }
@@ -51,7 +51,7 @@ public class SnmpValue {
         }
     }
 
-    public SnmpValue(SnmpValueType type, long intValue, string stringValue, byte[] bytesValue, SnmpOid oidValue) {
+    public SnmpValue(SnmpValueType type, long intValue, string? stringValue, byte[]? bytesValue, SnmpOid? oidValue) {
         this.Type = type;
         this.IntValue = intValue;
         this._stringValue = stringValue;
