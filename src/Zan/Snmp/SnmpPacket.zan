@@ -124,7 +124,9 @@ public class SnmpPacket {
         pos = pos + 1;
         int reqIdLen = SnmpPacket.ReadLength(data, pduEnd, pos, out pos);
         if (reqIdLen <= 0 || reqIdLen > 8 || pos > pduEnd || reqIdLen > pduEnd - pos) { return null; }
-        int reqId = (int)SnmpPacket.DecodeSignedInt(data, pos, reqIdLen);
+        long reqIdVal = SnmpPacket.DecodeSignedInt(data, pos, reqIdLen);
+        if (reqIdVal < -2147483648L || reqIdVal > 2147483647L) { return null; }
+        int reqId = (int)reqIdVal;
         pos = pos + reqIdLen;
 
         // ErrorStatus / NonRepeaters
@@ -132,7 +134,9 @@ public class SnmpPacket {
         pos = pos + 1;
         int errLen = SnmpPacket.ReadLength(data, pduEnd, pos, out pos);
         if (errLen <= 0 || errLen > 8 || pos > pduEnd || errLen > pduEnd - pos) { return null; }
-        int errStatus = (int)SnmpPacket.DecodeSignedInt(data, pos, errLen);
+        long errStatusVal = SnmpPacket.DecodeSignedInt(data, pos, errLen);
+        if (errStatusVal < -2147483648L || errStatusVal > 2147483647L) { return null; }
+        int errStatus = (int)errStatusVal;
         pos = pos + errLen;
 
         // ErrorIndex / MaxRepetitions
@@ -140,7 +144,9 @@ public class SnmpPacket {
         pos = pos + 1;
         int errIdxLen = SnmpPacket.ReadLength(data, pduEnd, pos, out pos);
         if (errIdxLen <= 0 || errIdxLen > 8 || pos > pduEnd || errIdxLen > pduEnd - pos) { return null; }
-        int errIndex = (int)SnmpPacket.DecodeSignedInt(data, pos, errIdxLen);
+        long errIndexVal = SnmpPacket.DecodeSignedInt(data, pos, errIdxLen);
+        if (errIndexVal < -2147483648L || errIndexVal > 2147483647L) { return null; }
+        int errIndex = (int)errIndexVal;
         pos = pos + errIdxLen;
 
         SnmpPacket pkt = new SnmpPacket(version, community, pduType, reqId);
@@ -410,30 +416,37 @@ public class SnmpPacket {
         if (numBytes <= 0 || numBytes > 4 || numBytes > limit - 1 - offset) {
             return -1;
         }
-        int len = 0;
+        long lenL = 0L;
         for (int i = 0; i < numBytes; i = i + 1) {
-            len = (len << 8) | ((int)data[offset + 1 + i] & 255);
+            lenL = (lenL << 8) | (long)((int)data[offset + 1 + i] & 255);
         }
-        if (len < 0) { return -1; }
+        if (lenL < 0L || lenL > 2147483647L) { return -1; }
         nextOffset = offset + 1 + numBytes;
-        return len;
+        return (int)lenL;
+    }
+
+    private static long U64ToI64Bits(ulong bits) {
+        if (bits >= 9223372036854775808UL) {
+            return (long)(bits - 9223372036854775808UL) - 9223372036854775807L - 1L;
+        }
+        return (long)bits;
     }
 
     private static long DecodeSignedInt(byte[] data, int offset, int length) {
         if (length <= 0) { return 0L; }
         int first = (int)data[offset] & 255;
-        long result = (first & 128) != 0 ? -1L : 0L;
+        ulong acc = (first & 128) != 0 ? 0xFFFFFFFFFFFFFFFFUL : 0UL;
         for (int i = 0; i < length; i = i + 1) {
-            result = (result << 8) | (long)((int)data[offset + i] & 255);
+            acc = (acc << 8) | (ulong)((int)data[offset + i] & 255);
         }
-        return result;
+        return SnmpPacket.U64ToI64Bits(acc);
     }
 
     private static long DecodeUnsignedInt(byte[] data, int offset, int length) {
-        long result = 0L;
+        ulong acc = 0UL;
         for (int i = 0; i < length; i = i + 1) {
-            result = (result << 8) | (long)((int)data[offset + i] & 255);
+            acc = (acc << 8) | (ulong)((int)data[offset + i] & 255);
         }
-        return result;
+        return SnmpPacket.U64ToI64Bits(acc);
     }
 }
